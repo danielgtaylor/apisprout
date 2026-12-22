@@ -252,3 +252,95 @@ func TestMediaTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestResponseOrder(t *testing.T) {
+	_, router, err := load("file:///swagger.json", []byte(`{
+		"openapi": "3.0.0",
+		"info": {"title": "Test", "version": "1.0"},
+		"paths": {
+			"/items": {
+				"put": {
+					"responses": {
+						"404": {"description": "Not found"},
+						"204": {"description": "No change"},
+						"201": {"description": "Created", "content": {"application/json": {"example": {"id": 2}}}},
+						"200": {"description": "Updated", "content": {
+							"application/yaml": {"example": {"id": 1}},
+							"application/json": {"example": {"id": 1}}
+						}}
+					}
+				},
+				"delete": {
+					"responses": {
+						"409": {"description": "In use"},
+						"404": {"description": "Not found"},
+						"default": {"description": "Deleted"}
+					}
+				},
+				"post": {
+					"responses": {
+						"409": {"description": "In use"},
+						"404": {"description": "Not found"}
+					}
+				},
+				"patch": {
+					"responses": {
+						"101": {"description": "Switching"},
+						"2XX": {"description": "Patched", "content": {
+							"application/csv": {"schema": {"$ref": "#/components/schemas/A"}},
+							"application/json": {"schema": {"$ref": "#/components/schemas/Pair"}}
+						}},
+						"default": {"description": "Failed"}
+					}
+				}
+			}
+		},
+		"components": {
+			"schemas": {
+				"Pair": {"type": "object", "properties": {
+					"x": {"$ref": "#/components/schemas/A"},
+					"y": {"$ref": "#/components/schemas/B"}
+				}},
+				"A": {"type": "object", "properties": {"b": {"$ref": "#/components/schemas/B"}}},
+				"B": {"type": "object", "properties": {"a": {"$ref": "#/components/schemas/A"}}}
+			}
+		}
+	}`))
+	require.NoError(t, err)
+
+	rr := NewRefreshableRouter()
+	rr.Set(router)
+
+	tests := []struct {
+		method, accept, mediatype string
+		status                    int
+		body                      string
+	}{
+		{"PUT", "", "application/json", http.StatusOK, `{"id": 1}`},
+		{"PUT", "application/yaml", "application/yaml", http.StatusOK, ""},
+		{"DELETE", "", "", http.StatusOK, ""},
+		{"POST", "", "", http.StatusNotFound, ""},
+		{"PATCH", "", "application/json", http.StatusOK, `{"x": {"b": {}}, "y": {}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method+" "+tt.accept, func(t *testing.T) {
+			// The order of a map is random, so one request proves nothing.
+			for i := 0; i < 50; i++ {
+				req, err := http.NewRequest(tt.method, "/items", nil)
+				require.NoError(t, err)
+				if tt.accept != "" {
+					req.Header.Set("Accept", tt.accept)
+				}
+
+				resp := httptest.NewRecorder()
+				handler(rr).ServeHTTP(resp, req)
+
+				require.Equal(t, tt.status, resp.Code)
+				require.Equal(t, tt.mediatype, resp.Header().Get("Content-Type"))
+				if tt.body != "" {
+					require.JSONEq(t, tt.body, resp.Body.String())
+				}
+			}
+		})
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -205,6 +206,61 @@ func getTypedExample(mt *openapi3.MediaType, prefer map[string]string) (interfac
 	return nil, ErrNoExample
 }
 
+// sortByRank sorts names by rank, and names with the same rank by name.
+func sortByRank(names []string, rank func(name string) int) {
+	sort.Slice(names, func(i, j int) bool {
+		if ri, rj := rank(names[i]), rank(names[j]); ri != rj {
+			return ri < rj
+		}
+		return names[i] < names[j]
+	})
+}
+
+// orderResponses returns the response names in the order in which they are
+// tried: successful ones (200-299 status code or 2XX), then `default`, which
+// is treated as 200, then the others.
+func orderResponses(responses openapi3.Responses) []string {
+	names := make([]string, 0, len(responses))
+	for name := range responses {
+		names = append(names, name)
+	}
+
+	sortByRank(names, func(name string) int {
+		switch {
+		case strings.HasPrefix(name, "2"):
+			return 0
+		case name == "default":
+			return 1
+		default:
+			return 2
+		}
+	})
+
+	return names
+}
+
+// orderMediaTypes returns the media types in the order in which they are
+// tried: JSON, then YAML, then those that need an example that is a string.
+func orderMediaTypes(content openapi3.Content) []string {
+	names := make([]string, 0, len(content))
+	for name := range content {
+		names = append(names, name)
+	}
+
+	sortByRank(names, func(name string) int {
+		switch {
+		case marshalJSONMatcher.MatchString(name):
+			return 0
+		case marshalYAMLMatcher.MatchString(name):
+			return 1
+		default:
+			return 2
+		}
+	})
+
+	return names
+}
+
 // getExample tries to return an example for a given operation.
 // Using the Prefer http header, the consumer can specify the type of response they want.
 func getExample(negotiator *ContentNegotiator, prefer map[string]string, op *openapi3.Operation) (int, string, map[string]*openapi3.HeaderRef, interface{}, error) {
@@ -212,18 +268,7 @@ func getExample(negotiator *ContentNegotiator, prefer map[string]string, op *ope
 	var blankHeaders = make(map[string]*openapi3.HeaderRef)
 
 	if !mapContainsKey(prefer, "status") {
-		// First, make a list of responses ordered by successful (200-299 status code)
-		// before other types.
-		success := make([]string, 0)
-		other := make([]string, 0)
-		for s := range op.Responses {
-			if status, err := strconv.Atoi(s); err == nil && status >= 200 && status < 300 {
-				success = append(success, s)
-				continue
-			}
-			other = append(other, s)
-		}
-		responses = append(success, other...)
+		responses = orderResponses(op.Responses)
 	} else if op.Responses[prefer["status"]] != nil {
 		responses = []string{prefer["status"]}
 	} else if op.Responses["default"] != nil {
@@ -251,7 +296,8 @@ func getExample(negotiator *ContentNegotiator, prefer map[string]string, op *ope
 			return status, "", blankHeaders, "", nil
 		}
 
-		for mt, content := range response.Value.Content {
+		for _, mt := range orderMediaTypes(response.Value.Content) {
+			content := response.Value.Content[mt]
 			if negotiator != nil && !negotiator.Match(mt) {
 				// This is not what the client asked for.
 				continue
