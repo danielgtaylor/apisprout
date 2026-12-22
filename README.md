@@ -12,6 +12,7 @@ A simple, quick, cross-platform API mock server that returns examples specified 
   - Example: `Accept: application/*`
 - Prefer header to select response to test specific cases
   - Example: `Prefer: status=409`
+  - Without it, the lowest successful status code is used, then `default`, then the others
 - Server validation (enabled with `--validate-server`)
   - Validates scheme, hostname/port, and base path
   - Supports `localhost` out of the box

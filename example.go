@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/getkin/kin-openapi/openapi3"
 )
@@ -254,7 +255,15 @@ func openAPIExample(mode Mode, schema *openapi3.Schema, cache map[*openapi3.Sche
 	case schema.Type == "object", len(schema.Properties) > 0:
 		example := map[string]interface{}{}
 
-		for k, v := range schema.Properties {
+		// With recursive schemas the order decides which part is left out.
+		names := make([]string, 0, len(schema.Properties))
+		for name := range schema.Properties {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+
+		for _, k := range names {
+			v := schema.Properties[k]
 			if excludeFromMode(mode, v.Value) {
 				continue
 			}
